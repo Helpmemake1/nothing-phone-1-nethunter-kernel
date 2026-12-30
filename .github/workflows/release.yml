@@ -33,7 +33,7 @@ jobs:
       contents: write
 
     steps:
-      - name: Free disk space
+      - name: Free disk space (default GH runner has 14 GB free, we need ~15)
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache /usr/local/share/boost
           sudo apt-get clean
@@ -50,7 +50,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             bc bison build-essential ccache curl flex git libssl-dev \
             libelf-dev libncurses-dev wget xz-utils zip rsync python3 \
-            cpio kmod
+            cpio kmod binutils-aarch64-linux-gnu llvm
 
       - name: Load kernel-pin.env
         id: pin
@@ -73,8 +73,11 @@ jobs:
             echo "TOOLCHAIN_URL=$TOOLCHAIN_URL"
             echo "MKDTBOIMG_URL=$MKDTBOIMG_URL"
           } >> "$GITHUB_ENV"
+          echo "Loaded RTL8188EUS_REPO=$RTL8188EUS_REPO"
+          echo "Loaded RTL88X2BU_REPO=$RTL88X2BU_REPO"
+          echo "Loaded RTL8821CU_REPO=$RTL8821CU_REPO"
 
-      - name: Cache AOSP Clang toolchain
+      - name: Cache AOSP Clang toolchain (~6 GB; saves 5 min per run)
         uses: actions/cache@v4
         with:
           path: /tmp/aosp-clang/clang-${{ env.TOOLCHAIN_VERSION }}
