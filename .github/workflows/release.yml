@@ -56,7 +56,8 @@ jobs:
       - name: Load kernel-pin.env
         id: pin
         run: |
-          set -a; . kernel-pin.env; set +a
+          tr -d '\r' < kernel-pin.env > /tmp/kernel-pin.env
+          set -a; . /tmp/kernel-pin.env; set +a
           # Override KERNEL_SHA if input provided
           if [ -n "${{ github.event.inputs.kernel_sha }}" ]; then
             KERNEL_SHA="${{ github.event.inputs.kernel_sha }}"
@@ -67,11 +68,14 @@ jobs:
           echo "ANYKERNEL_REPO=$ANYKERNEL_REPO" >> $GITHUB_ENV
           echo "ANYKERNEL_REF=$ANYKERNEL_REF" >> $GITHUB_ENV
           echo "RTL8188EUS_REPO=$RTL8188EUS_REPO" >> $GITHUB_ENV
-          echo "RTL88X2BU_REPO=$RTL8188X2BU_REPO" >> $GITHUB_ENV
+          echo "RTL88X2BU_REPO=$RTL88X2BU_REPO" >> $GITHUB_ENV
           echo "RTL8821CU_REPO=$RTL8821CU_REPO" >> $GITHUB_ENV
           echo "TOOLCHAIN_VERSION=$TOOLCHAIN_VERSION" >> $GITHUB_ENV
           echo "TOOLCHAIN_URL=$TOOLCHAIN_URL" >> $GITHUB_ENV
           echo "MKDTBOIMG_URL=$MKDTBOIMG_URL" >> $GITHUB_ENV
+          echo "Loaded RTL8188EUS_REPO=$RTL8188EUS_REPO"
+          echo "Loaded RTL88X2BU_REPO=$RTL88X2BU_REPO"
+          echo "Loaded RTL8821CU_REPO=$RTL8821CU_REPO"
 
       - name: Cache AOSP Clang toolchain (~6 GB; saves 5 min per run)
         uses: actions/cache@v4
