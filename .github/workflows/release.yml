@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. v1.0.0)'
+        description: 'Release version (e.g. v1.2.0-los24)'
         required: true
         type: string
       kernel_sha:
@@ -30,10 +30,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     permissions:
-      contents: write   # need to push tags + create releases
+      contents: write
 
     steps:
-      - name: Free disk space (default GH runner has 14 GB free, we need ~15)
+      - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache /usr/local/share/boost
           sudo apt-get clean
@@ -42,7 +42,7 @@ jobs:
       - name: Checkout build-repo
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0   # we need git tags for versioning
+          fetch-depth: 0
 
       - name: Install build dependencies
         run: |
@@ -51,33 +51,30 @@ jobs:
             bc bison build-essential ccache curl flex git libssl-dev \
             libelf-dev libncurses-dev wget xz-utils zip rsync python3 \
             cpio kmod
-          # gh CLI is preinstalled on ubuntu-latest
 
       - name: Load kernel-pin.env
         id: pin
         run: |
           tr -d '\r' < kernel-pin.env > /tmp/kernel-pin.env
           set -a; . /tmp/kernel-pin.env; set +a
-          # Override KERNEL_SHA if input provided
           if [ -n "${{ github.event.inputs.kernel_sha }}" ]; then
             KERNEL_SHA="${{ github.event.inputs.kernel_sha }}"
           fi
-          echo "KERNEL_REPO=$KERNEL_REPO" >> $GITHUB_ENV
-          echo "KERNEL_REF=$KERNEL_REF" >> $GITHUB_ENV
-          echo "KERNEL_SHA=$KERNEL_SHA" >> $GITHUB_ENV
-          echo "ANYKERNEL_REPO=$ANYKERNEL_REPO" >> $GITHUB_ENV
-          echo "ANYKERNEL_REF=$ANYKERNEL_REF" >> $GITHUB_ENV
-          echo "RTL8188EUS_REPO=$RTL8188EUS_REPO" >> $GITHUB_ENV
-          echo "RTL88X2BU_REPO=$RTL88X2BU_REPO" >> $GITHUB_ENV
-          echo "RTL8821CU_REPO=$RTL8821CU_REPO" >> $GITHUB_ENV
-          echo "TOOLCHAIN_VERSION=$TOOLCHAIN_VERSION" >> $GITHUB_ENV
-          echo "TOOLCHAIN_URL=$TOOLCHAIN_URL" >> $GITHUB_ENV
-          echo "MKDTBOIMG_URL=$MKDTBOIMG_URL" >> $GITHUB_ENV
-          echo "Loaded RTL8188EUS_REPO=$RTL8188EUS_REPO"
-          echo "Loaded RTL88X2BU_REPO=$RTL88X2BU_REPO"
-          echo "Loaded RTL8821CU_REPO=$RTL8821CU_REPO"
+          {
+            echo "KERNEL_REPO=$KERNEL_REPO"
+            echo "KERNEL_REF=$KERNEL_REF"
+            echo "KERNEL_SHA=$KERNEL_SHA"
+            echo "ANYKERNEL_REPO=$ANYKERNEL_REPO"
+            echo "ANYKERNEL_REF=$ANYKERNEL_REF"
+            echo "RTL8188EUS_REPO=$RTL8188EUS_REPO"
+            echo "RTL88X2BU_REPO=$RTL88X2BU_REPO"
+            echo "RTL8821CU_REPO=$RTL8821CU_REPO"
+            echo "TOOLCHAIN_VERSION=$TOOLCHAIN_VERSION"
+            echo "TOOLCHAIN_URL=$TOOLCHAIN_URL"
+            echo "MKDTBOIMG_URL=$MKDTBOIMG_URL"
+          } >> "$GITHUB_ENV"
 
-      - name: Cache AOSP Clang toolchain (~6 GB; saves 5 min per run)
+      - name: Cache AOSP Clang toolchain
         uses: actions/cache@v4
         with:
           path: /tmp/aosp-clang/clang-${{ env.TOOLCHAIN_VERSION }}
@@ -90,7 +87,6 @@ jobs:
 
           ACTUAL_SHA=$(git -C kernel-los rev-parse HEAD)
           if [ "$ACTUAL_SHA" != "$KERNEL_SHA" ]; then
-            # Try fetching exact SHA if not on tip of branch
             git -C kernel-los fetch origin "$KERNEL_SHA"
             git -C kernel-los checkout "$KERNEL_SHA"
             ACTUAL_SHA=$(git -C kernel-los rev-parse HEAD)
@@ -119,7 +115,7 @@ jobs:
             tar -xf "clang-${TOOLCHAIN_VERSION}.tar.gz" -C "clang-${TOOLCHAIN_VERSION}"
             rm -f "clang-${TOOLCHAIN_VERSION}.tar.gz"
           fi
-          /tmp/aosp-clang/clang-${TOOLCHAIN_VERSION}/bin/clang --version | head -1
+          "/tmp/aosp-clang/clang-${TOOLCHAIN_VERSION}/bin/clang" --version | head -1
 
       - name: Apply Realtek CFI patches
         run: |
@@ -130,48 +126,104 @@ jobs:
             ( cd "$d" && patch -p1 < "$patch" )
           done
 
-      - name: Configure + build kernel + modules + AnyKernel3 zip
+      - name: Configure + build kernel + modules + AnyKernel3 zip + Magisk modules
+        env:
+          CONTAINER: "spacewar-build"
+          ENABLE_ATH9K_HTC: "0"
+          ENABLE_WIREGUARD: "0"
+          ENABLE_CIFS: "0"
+          SKIP_EMPTY_BATCH5: "1"
         run: |
+          set -euo pipefail
+          test -s "$GITHUB_WORKSPACE/running-config.gz" || {
+            echo "::error::running-config.gz missing at repo root"
+            exit 1
+          }
+
           sudo ln -sfn /tmp/work /work
           sudo mkdir -p /work/aosp-clang
           sudo ln -sfn "/tmp/aosp-clang/clang-${TOOLCHAIN_VERSION}" /work/aosp-clang/clang-r547379
+
           sudo tee /usr/local/bin/docker >/dev/null <<'SHIM'
           #!/bin/bash
-          if [ "$1" = "exec" ]; then
-            shift
-            while [ $# -gt 0 ]; do
-              case "$1" in
-                bash|sh|/bin/bash|/bin/sh) exec "$@" ;;
-                *) shift ;;
-              esac
-            done
-          elif [ "$1" = "cp" ]; then
-            SRC="${2#*:}"
-            exec cp -r "$SRC" "$3"
-          fi
+          set -euo pipefail
+          cmd="${1:-}"
+          shift || true
+          case "$cmd" in
+            exec)
+              while [ $# -gt 0 ]; do
+                case "$1" in
+                  -i|-t|-it|-ti|-d) shift ;;
+                  -e) shift 2 ;;
+                  bash|sh|/bin/bash|/bin/sh) exec "$@" ;;
+                  *) shift ;;
+                esac
+              done
+              ;;
+            cp)
+              SRC="${1#*:}"
+              DST="${2#*:}"
+              mkdir -p "$(dirname "$DST")"
+              exec cp -r "$SRC" "$DST"
+              ;;
+            ps)
+              echo "CONTAINER ID   NAMES"
+              echo "000000000000   spacewar-build"
+              exit 0
+              ;;
+            *)
+              exit 0
+              ;;
+          esac
           SHIM
           sudo chmod +x /usr/local/bin/docker
 
-          cd /tmp/work/kernel-los
-          export ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang \
-                 CROSS_COMPILE=aarch64-linux-gnu- \
-                 PATH="/work/aosp-clang/clang-r547379/bin:$PATH"
-          unset LOCALVERSION
-
-          mkdir -p out
-          curl -sSLf "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}/running-config.gz" \
-            -o /tmp/running-config.gz
-          gunzip -c /tmp/running-config.gz > out/.config
-          make O=out olddefconfig
+          bash -n \
+            "$GITHUB_WORKSPACE/scripts/04-configure.sh" \
+            "$GITHUB_WORKSPACE/scripts/05-build-kernel.sh" \
+            "$GITHUB_WORKSPACE/scripts/06-build-modules.sh" \
+            "$GITHUB_WORKSPACE/scripts/07-package-zip.sh" \
+            "$GITHUB_WORKSPACE/scripts/09-build-magisk-modules.sh"
 
           bash "$GITHUB_WORKSPACE/scripts/04-configure.sh"
           bash "$GITHUB_WORKSPACE/scripts/05-build-kernel.sh"
           bash "$GITHUB_WORKSPACE/scripts/06-build-modules.sh"
           bash "$GITHUB_WORKSPACE/scripts/07-package-zip.sh"
+          bash "$GITHUB_WORKSPACE/scripts/09-build-magisk-modules.sh"
 
-      - name: Upload AnyKernel3 zip artifact
+      - name: Upload build artifacts and logs
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: spacewar-nethunter-los24
-          path: /work/spacewar-nethunter-FINAL.zip
-          if-no-files-found: error
+          name: spacewar-nethunter-los24-${{ github.event.inputs.version }}
+          path: |
+            output/spacewar-nethunter-FINAL.zip
+            magisk-modules/build/*.zip
+            /tmp/depmod.log
+          if-no-files-found: ignore
+
+      - name: Create GitHub Release (tag + assets)
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.version }}
+        run: |
+          set -euo pipefail
+          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
+            git tag -a "$TAG" -m "NetHunter kernel $TAG (LineageOS 24.0 spacewar)"
+            git push origin "$TAG"
+          fi
+
+          FILES=(output/spacewar-nethunter-FINAL.zip)
+          for z in magisk-modules/build/*.zip; do
+            [ -f "$z" ] && FILES+=("$z")
+          done
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+          else
+            ARGS=(release create "$TAG" "${FILES[@]}" --title "NetHunter Kernel $TAG (spacewar)" --generate-notes)
+            [ "${{ inputs.draft }}" = "true" ] && ARGS+=(--draft)
+            [ "${{ inputs.prerelease }}" = "true" ] && ARGS+=(--prerelease)
+            gh "${ARGS[@]}"
+          fi
