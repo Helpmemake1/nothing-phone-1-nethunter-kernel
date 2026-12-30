@@ -138,8 +138,13 @@ jobs:
           sudo tee /usr/local/bin/docker >/dev/null <<'SHIM'
           #!/bin/bash
           if [ "$1" = "exec" ]; then
-            shift 3
-            exec "$@"
+            shift
+            while [ $# -gt 0 ]; do
+              case "$1" in
+                bash|sh|/bin/bash|/bin/sh) exec "$@" ;;
+                *) shift ;;
+              esac
+            done
           elif [ "$1" = "cp" ]; then
             SRC="${2#*:}"
             exec cp -r "$SRC" "$3"
