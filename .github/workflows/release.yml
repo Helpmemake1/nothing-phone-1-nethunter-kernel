@@ -67,7 +67,7 @@ jobs:
           echo "ANYKERNEL_REPO=$ANYKERNEL_REPO" >> $GITHUB_ENV
           echo "ANYKERNEL_REF=$ANYKERNEL_REF" >> $GITHUB_ENV
           echo "RTL8188EUS_REPO=$RTL8188EUS_REPO" >> $GITHUB_ENV
-          echo "RTL88X2BU_REPO=$RTL88X2BU_REPO" >> $GITHUB_ENV
+          echo "RTL88X2BU_REPO=$RTL8188X2BU_REPO" >> $GITHUB_ENV
           echo "RTL8821CU_REPO=$RTL8821CU_REPO" >> $GITHUB_ENV
           echo "TOOLCHAIN_VERSION=$TOOLCHAIN_VERSION" >> $GITHUB_ENV
           echo "TOOLCHAIN_URL=$TOOLCHAIN_URL" >> $GITHUB_ENV
@@ -126,12 +126,27 @@ jobs:
             ( cd "$d" && patch -p1 < "$patch" )
           done
 
-      - name: Configure kernel (running-config baseline + NH features)
+      - name: Configure + build kernel + modules + AnyKernel3 zip
         run: |
+          sudo ln -sfn /tmp/work /work
+          sudo mkdir -p /work/aosp-clang
+          sudo ln -sfn "/tmp/aosp-clang/clang-${TOOLCHAIN_VERSION}" /work/aosp-clang/clang-r547379
+          sudo tee /usr/local/bin/docker >/dev/null <<'SHIM'
+          #!/bin/bash
+          if [ "$1" = "exec" ]; then
+            shift 3
+            exec "$@"
+          elif [ "$1" = "cp" ]; then
+            SRC="${2#*:}"
+            exec cp -r "$SRC" "$3"
+          fi
+          SHIM
+          sudo chmod +x /usr/local/bin/docker
+
           cd /tmp/work/kernel-los
           export ARCH=arm64 SUBARCH=arm64 LLVM=1 LLVM_IAS=1 CC=clang \
                  CROSS_COMPILE=aarch64-linux-gnu- \
-                 PATH=/tmp/aosp-clang/clang-${TOOLCHAIN_VERSION}/bin:$PATH
+                 PATH="/work/aosp-clang/clang-r547379/bin:$PATH"
           unset LOCALVERSION
 
           mkdir -p out
@@ -139,34 +154,14 @@ jobs:
             -o /tmp/running-config.gz
           gunzip -c /tmp/running-config.gz > out/.config
           make O=out olddefconfig
-          # NH features applied by 04-configure.sh logic — replicate inline:
-          # (could also `bash $GITHUB_WORKSPACE/scripts/04-configure.sh` if we
-          # refactor that script to be docker-optional; for now duplicate the
-          # ./scripts/config invocations.)
-          # TODO: factor 04-configure into a sourceable function so CI and
-          # local builds share the exact same config-set logic.
 
-      - name: Build kernel + modules (TODO — requires 04 refactor)
-        run: |
-          echo "::warning::Full CI build pending refactor of 04/05/06 to be CI-friendly."
-          echo "For now, use scripts/10-make-release.sh locally."
+          bash "$GITHUB_WORKSPACE/scripts/04-configure.sh"
+          bash "$GITHUB_WORKSPACE/scripts/05-build-kernel.sh"
+          bash "$GITHUB_WORKSPACE/scripts/06-build-modules.sh"
+          bash "$GITHUB_WORKSPACE/scripts/07-package-zip.sh"
 
-      # Once build runs, the rest is:
-      #
-      # - Pack AnyKernel3:    bash $GITHUB_WORKSPACE/scripts/07-package-zip.sh
-      # - Pack boot.img:      bash $GITHUB_WORKSPACE/scripts/08-pack-boot-img.sh "$VERSION"
-      # - Pack modules:       bash $GITHUB_WORKSPACE/scripts/09-build-magisk-modules.sh
-      # - Make release:       bash $GITHUB_WORKSPACE/scripts/10-make-release.sh "$VERSION" --no-upload
-      # - Upload via gh:      see action below
-
-      - name: Create GitHub Release
-        if: false   # disabled until build step is functional
-        uses: softprops/action-gh-release@v2
+      - name: Upload AnyKernel3 zip artifact
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: ${{ inputs.version }}
-          name: "NetHunter Kernel ${{ inputs.version }} — Nothing Phone 1 (spacewar)"
-          body_path: release-notes/${{ inputs.version }}.md
-          prerelease: ${{ inputs.prerelease }}
-          draft: ${{ inputs.draft }}
-          files: release-staging/${{ inputs.version }}/*
-          fail_on_unmatched_files: true
+          name: spacewar-nethunter-los24
+          path: output/spacewar-nethunter-FINAL.zip
