@@ -17,8 +17,9 @@ export CROSS_COMPILE=aarch64-linux-gnu-
 export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
 unset LOCALVERSION   # CONFIG_LOCALVERSION="-qgki" is set in running config; LOCALVERSION env stacks → "-qgki-NetHunter" mismatch
 
-# Force git tree dirty — required to reproduce running kernel's "-dirty" vermagic suffix
-touch Makefile
+# Pin exact LineageOS 24.0 vermagic suffix (no -dirty)
+rm -f .scmversion
+printf '%s\n' '-gf431f6e13653' > .scmversion
 
 J=$(nproc)
 echo "[*] Building with AOSP Clang r547379 on $J threads…"
@@ -26,7 +27,7 @@ clang --version | head -1
 time make O=out -j$J Image dtbs modules
 echo
 echo "[*] Installing modules to out/modules_install/ (no DEPMOD strip)…"
-INSTALL_MOD_PATH=/work/kernel/out/modules_install \
+INSTALL_MOD_PATH=/work/kernel-los/out/modules_install \
 INSTALL_MOD_STRIP=1 \
 make O=out -j$J modules_install
 echo
