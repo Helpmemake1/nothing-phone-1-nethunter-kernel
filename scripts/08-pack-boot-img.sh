@@ -1,58 +1,77 @@
 #!/bin/bash
-# Repack stock boot.img with our freshly built kernel Image using magiskboot.
-# Output: output/nethunter-23.2-${TAG}-boot_a.img (TAG defaults to "latest")
+# Repack a LineageOS 24.0 stock boot.img with the freshly built kernel Image
+# using magiskboot inside the Docker build container.
 #
-# Inputs (must exist before running):
-#   • Stock boot_a.img backup at local-backup-20260427-1822/boot_a.img
-#     (this is the original LineageOS boot.img we pulled from the phone)
-#   • Freshly built kernel Image at /work/kernel-los/out/arch/arm64/boot/Image
-#     (produced by 05-build-kernel.sh)
-#   • magiskboot tool at /work/ak3-spacewar/tools/magiskboot
+# Usage:
+#   scripts/08-pack-boot-img.sh [TAG] [PATH_TO_24.0_BOOT_IMG] [SERIAL]
+#   STOCK_BOOT=/path/to/boot-24.0.img scripts/08-pack-boot-img.sh v1.1.2-los24
 #
-# magiskboot must run inside the container — it's a Linux ELF.
-set -e
+# Output:
+#   output/nethunter-24.0-${TAG}-boot.img
+set -euo pipefail
 export MSYS_NO_PATHCONV=1
+
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
-CONTAINER=spacewar-build
+CONTAINER="${CONTAINER:-spacewar-build}"
 TAG="${1:-latest}"
-STOCK_BOOT="$REPO_ROOT/local-backup-20260427-1822/boot_a.img"
-OUT="$REPO_ROOT/output/nethunter-23.2-${TAG}-boot_a.img"
+SERIAL="${3:-}"
+STOCK_BOOT="${2:-${STOCK_BOOT:-}}"
 
-if [ ! -f "$STOCK_BOOT" ]; then
-  echo "[!] Stock boot.img not found at: $STOCK_BOOT"
-  echo "    Pull it from phone first via fastboot / TWRP backup."
+if [ -z "$STOCK_BOOT" ]; then
+  echo "[!] Missing LineageOS 24.0 stock boot.img path."
+  echo "    Pass it as argument 2 or set STOCK_BOOT:"
+  echo "      scripts/08-pack-boot-img.sh $TAG /path/to/lineage-24.0-boot.img"
   exit 1
 fi
 
+if [ ! -f "$STOCK_BOOT" ]; then
+  echo "[!] Stock boot.img not found at: $STOCK_BOOT"
+  exit 1
+fi
+
+OUT="$REPO_ROOT/output/nethunter-24.0-${TAG}-boot.img"
 mkdir -p "$REPO_ROOT/output"
 
-# Stream stock boot.img into container via stdin (avoids docker-cp Windows path bugs).
-cat "$STOCK_BOOT" | docker exec -i $CONTAINER bash -c 'cat > /work/stock-boot.img'
+# Stream stock boot.img into container via stdin (avoids Windows docker-cp path bugs).
+cat "$STOCK_BOOT" | docker exec -i "$CONTAINER" bash -c 'cat > /work/stock-boot-24.0.img'
 
-docker exec -i $CONTAINER bash <<'EOF'
-set -e
+docker exec -i "$CONTAINER" bash <<'EOF'
+set -euo pipefail
 export MSYS_NO_PATHCONV=1
-WORK=/tmp/repack-boot
-rm -rf $WORK && mkdir -p $WORK && cd $WORK
 
-cp /work/stock-boot.img boot.img
+WORK=/tmp/repack-boot-24
+rm -rf "$WORK" && mkdir -p "$WORK" && cd "$WORK"
+
+cp /work/stock-boot-24.0.img boot.img
 /work/ak3-spacewar/tools/magiskboot unpack boot.img >/dev/null
 
-# Replace kernel — magiskboot creates kernel + ramdisk.cpio etc.
-cp /work/kernel-los/out/arch/arm64/boot/Image kernel
+test -s /work/kernel-los/out/arch/arm64/boot/Image || {
+  echo "[!] Built kernel Image missing — run scripts/05-build-kernel.sh first."
+  exit 1
+}
 
+cp /work/kernel-los/out/arch/arm64/boot/Image kernel
 /work/ak3-spacewar/tools/magiskboot repack boot.img new-boot.img >/dev/null
 ls -lh new-boot.img
-cp new-boot.img /work/repacked-boot.img
+cp new-boot.img /work/repacked-boot-24.0.img
 EOF
 
-# Stream result out via stdout (avoids docker-cp Windows path bugs).
-docker exec $CONTAINER cat /work/repacked-boot.img > "$OUT"
+# Stream repacked image out via stdout.
+docker exec "$CONTAINER" cat /work/repacked-boot-24.0.img > "$OUT"
 echo "[+] Built: $(ls -lh "$OUT")"
 echo
-echo "Flash with:"
-echo "  adb -s b2f746b1 reboot bootloader"
-echo "  fastboot -s b2f746b1 flash boot_a $(realpath --relative-to="$REPO_ROOT" "$OUT")"
-echo "  fastboot -s b2f746b1 reboot"
+echo "[!] WARNING: This repacked boot.img is NOT Magisk-patched."
+echo "    1. Copy $(basename "$OUT") to your phone and patch it in Magisk (Select and Patch a File)."
+echo "    2. Verify your active slot first: fastboot getvar current-slot"
+echo "    3. Flash the Magisk-patched image to your active boot slot (boot_a or boot_b):"
+if [ -n "$SERIAL" ]; then
+  echo "         adb -s $SERIAL reboot bootloader"
+  echo "         fastboot -s $SERIAL flash boot_<slot> <magisk_patched_img>"
+  echo "         fastboot -s $SERIAL reboot"
+else
+  echo "         adb reboot bootloader"
+  echo "         fastboot flash boot_<slot> <magisk_patched_img>"
+  echo "         fastboot reboot"
+fi
