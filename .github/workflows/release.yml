@@ -173,4 +173,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: spacewar-nethunter-los24
-          path: output/spacewar-nethunter-FINAL.zip
+          path: /work/spacewar-nethunter-FINAL.zip
+          if-no-files-found: error
