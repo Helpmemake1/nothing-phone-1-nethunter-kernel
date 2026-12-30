@@ -1,46 +1,79 @@
 #!/bin/bash
-# Build the 3 Realtek out-of-tree drivers as .ko modules against the freshly built kernel.
-set -e
-export MSYS_NO_PATHCONV=1   # Git Bash on Windows: stop /work being rewritten to C:/Program Files/Git/work
+# Build Realtek out-of-tree .ko modules and validate symbols via depmod.
+set -euo pipefail
+export MSYS_NO_PATHCONV=1
 
-CONTAINER=spacewar-build
+CONTAINER="${CONTAINER:-spacewar-build}"
+STRICT_DEPMOD="${STRICT_DEPMOD:-1}"
 
-docker exec -i $CONTAINER bash <<'EOF'
-set -e
-export MSYS_NO_PATHCONV=1   # Git Bash on Windows: stop /work being rewritten to C:/Program Files/Git/work
-ENV="ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC=clang LLVM=1 LLVM_IAS=1 \
-     CLANG_TRIPLE=clang \
-     KSRC=/work/kernel-los/out KBUILD_OUTPUT=/work/kernel-los/out \
-     CONFIG_PLATFORM_I386_PC=n CONFIG_PLATFORM_ANDROID_ARM64=y"
+docker exec -i -e STRICT_DEPMOD="$STRICT_DEPMOD" "$CONTAINER" bash -s <<'EOF'
+set -euo pipefail
+export MSYS_NO_PATHCONV=1
 
-J=$(nproc)
-mkdir -p /work/modules-FINAL
-rm -f /work/modules-FINAL/*.ko
+KOUT="/work/kernel-los/out"
+MOD_FINAL="/work/modules-FINAL"
+MOD_STAGE="/work/modules-STAGE"
+TOOLCHAIN_BIN="/work/aosp-clang/clang-r547379/bin"
+
+export PATH="${TOOLCHAIN_BIN}:${PATH}"
+J="$(nproc)"
+
+STRIP_BIN="${TOOLCHAIN_BIN}/llvm-strip"
+if [ ! -x "$STRIP_BIN" ]; then
+  STRIP_BIN="$(command -v llvm-strip || command -v aarch64-linux-gnu-strip || command -v strip)"
+fi
+
+MAKE_ARGS=(
+  ARCH=arm64
+  CROSS_COMPILE=aarch64-linux-gnu-
+  CC=clang
+  LLVM=1
+  LLVM_IAS=1
+  CLANG_TRIPLE=aarch64-linux-gnu-
+  "KSRC=${KOUT}"
+  "KBUILD_OUTPUT=${KOUT}"
+  CONFIG_PLATFORM_I386_PC=n
+  CONFIG_PLATFORM_ANDROID_ARM64=y
+  "KCFLAGS=-fno-stack-protector"
+)
+
+rm -rf "$MOD_FINAL" "$MOD_STAGE"
+mkdir -p "$MOD_FINAL" "$MOD_STAGE"
 
 for d in /work/rtl8188eus /work/88x2bu-20210702 /work/8821cu-20210916; do
-  echo "[*] Building $(basename $d)…"
-  cd $d
-  make clean >/dev/null 2>&1 || true
-  rm -f *.ko
-  PATH=/work/aosp-clang/clang-r547379/bin:$PATH eval make $ENV \
-       KCFLAGS=-fno-stack-protector -j$J >/dev/null 2>&1
-  KO=$(ls *.ko 2>/dev/null)
-  if [ -z "$KO" ]; then
-    echo "[!] $(basename $d): build failed"
-    exit 1
-  fi
-  cp $KO /work/modules-FINAL/
-  llvm-strip --strip-debug /work/modules-FINAL/$KO
-  echo "[+] $(basename $d): $KO ($(ls -lh /work/modules-FINAL/$KO | awk '{print $5}') stripped)"
+  [ -d "$d" ] || { echo "[skip] $d missing"; continue; }
+  echo "[*] Building $(basename "$d")..."
+  make -C "$d" "${MAKE_ARGS[@]}" clean >/dev/null 2>&1 || true
+  make -C "$d" "${MAKE_ARGS[@]}" -j"$J"
+
+  mapfile -t kos < <(find "$d" -maxdepth 2 -name '*.ko' | sort)
+  [ "${#kos[@]}" -gt 0 ] || { echo "[!] $(basename "$d"): no .ko produced"; exit 1; }
+
+  for ko in "${kos[@]}"; do
+    base="$(basename "$ko")"
+    cp "$ko" "$MOD_FINAL/$base"
+    "$STRIP_BIN" --strip-debug "$MOD_FINAL/$base"
+    echo "[+] $(basename "$d"): $base ($(du -h "$MOD_FINAL/$base" | awk '{print $1}') stripped)"
+  done
 done
 
+if [ -f "${KOUT}/include/config/kernel.release" ]; then
+  KREL="$(cat "${KOUT}/include/config/kernel.release")"
+  LIB_DIR="${MOD_STAGE}/lib/modules/${KREL}"
+  mkdir -p "$LIB_DIR"
+  cp "$MOD_FINAL"/*.ko "$LIB_DIR/"
+  if command -v depmod >/dev/null 2>&1 && [ -f "${KOUT}/Module.symvers" ]; then
+    depmod -b "$MOD_STAGE" -E "${KOUT}/Module.symvers" "$KREL" 2>&1 | tee "${MOD_FINAL}/depmod.log" || true
+    if grep -qE "needs unknown symbol|disagrees about version" "${MOD_FINAL}/depmod.log"; then
+      echo "[!] Unresolved module symbols detected in depmod.log"
+      [ "$STRICT_DEPMOD" = "1" ] && exit 1
+    fi
+  fi
+fi
+
 echo
-echo "[+] All modules in /work/modules-FINAL/:"
-ls -lh /work/modules-FINAL/
-echo
-echo "[+] Vermagic check (must match kernel):"
-for f in /work/modules-FINAL/*.ko; do
-  printf "  %-15s " "$(basename $f):"
-  strings $f | grep vermagic | head -1
+echo "[+] Vermagic check:"
+for f in "$MOD_FINAL"/*.ko; do
+  printf "  %-18s %s\n" "$(basename "$f")" "$(strings "$f" | grep -m1 '^vermagic=' || true)"
 done
 EOF
