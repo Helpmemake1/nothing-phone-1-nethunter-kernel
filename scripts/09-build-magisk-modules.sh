@@ -15,9 +15,10 @@ mkdir -p "$BUILD_DIR"
 rm -f "$BUILD_DIR"/*.zip
 
 # Ensure zip is available in the container
-docker exec "$CONTAINER" bash -c 'command -v zip >/dev/null || (apt-get update -qq && apt-get install -y zip >/dev/null)'
+docker exec "$CONTAINER" bash -c 'command -v zip >/dev/null || (apt-get update -qq && apt-get install -y --no-install-recommends zip >/dev/null)'
 
 for module_dir in "$SRC_DIR"/*/; do
+  [ -d "$module_dir" ] || continue
   module=$(basename "$module_dir")
   case "$module" in
     build|external) continue ;;
@@ -47,14 +48,16 @@ for module_dir in "$SRC_DIR"/*/; do
       [ -f post-fs-data.sh ]   && chmod 755 post-fs-data.sh
       [ -f service.sh ]        && chmod 755 service.sh
       [ -f customize.sh ]      && chmod 755 customize.sh
-      [ -d system/bin ]        && chmod 755 system/bin/*.sh 2>/dev/null || true
-      [ -d system/addon.d ]    && chmod 755 system/addon.d/*.sh 2>/dev/null || true
-      [ -d META-INF/com/google/android ] && chmod 755 META-INF/com/google/android/update-binary 2>/dev/null || true
+      [ -d system/bin ]        && find system/bin -type f -name "*.sh" -exec chmod 755 {} +
+      [ -d system/addon.d ]    && find system/addon.d -type f -name "*.sh" -exec chmod 755 {} +
+      [ -f META-INF/com/google/android/update-binary ] && chmod 755 META-INF/com/google/android/update-binary
       zip -qr9 /tmp/out.zip .
       cat /tmp/out.zip
+      rm -rf /tmp/zipsrc /tmp/out.zip
     ' > "$out_zip"
 
   size=$(stat -c%s "$out_zip" 2>/dev/null || wc -c < "$out_zip")
+  [ "$size" -gt 0 ] || { echo "[!] $module: empty zip"; exit 1; }
   echo "    [+] $size bytes"
 done
 
