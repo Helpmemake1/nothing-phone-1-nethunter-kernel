@@ -194,15 +194,31 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/07-package-zip.sh"
           bash "$GITHUB_WORKSPACE/scripts/09-build-magisk-modules.sh"
 
+      - name: Stage clean release files
+        if: always()
+        run: |
+          set -euo pipefail
+          rm -rf "$GITHUB_WORKSPACE/release-assets"
+          mkdir -p "$GITHUB_WORKSPACE/release-assets"
+
+          if [ -f "$GITHUB_WORKSPACE/output/spacewar-nethunter-FINAL.zip" ]; then
+            cp "$GITHUB_WORKSPACE/output/spacewar-nethunter-FINAL.zip" "$GITHUB_WORKSPACE/release-assets/"
+          fi
+          if [ -f /tmp/depmod.log ]; then
+            cp /tmp/depmod.log "$GITHUB_WORKSPACE/release-assets/depmod.log"
+          fi
+          for z in "$GITHUB_WORKSPACE"/magisk-modules/build/*.zip; do
+            [ -f "$z" ] && cp "$z" "$GITHUB_WORKSPACE/release-assets/"
+          done
+
+          ls -lh "$GITHUB_WORKSPACE/release-assets/"
+
       - name: Upload build artifacts and logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: spacewar-nethunter-los24-${{ github.event.inputs.version }}
-          path: |
-            output/spacewar-nethunter-FINAL.zip
-            magisk-modules/build/*.zip
-            /tmp/depmod.log
+          path: release-assets/*
           if-no-files-found: ignore
 
       - name: Create GitHub Release (tag + assets)
@@ -221,10 +237,11 @@ jobs:
             git push origin "refs/tags/$TAG"
           fi
 
-          FILES=(output/spacewar-nethunter-FINAL.zip)
-          for z in magisk-modules/build/*.zip; do
-            [ -f "$z" ] && FILES+=("$z")
-          done
+          FILES=("$GITHUB_WORKSPACE"/release-assets/*.zip)
+          test -e "${FILES[0]}" || {
+            echo "::error::No release zip files staged in release-assets/"
+            exit 1
+          }
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${FILES[@]}" --clobber
