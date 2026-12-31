@@ -1,92 +1,90 @@
 #!/bin/bash
-# Package kernel + dtb + dtbo + modules into AnyKernel3 zip.
+# Stage AnyKernel3 payload, run depmod with Kbuild manifests, and pack output/spacewar-nethunter-FINAL.zip.
 set -euo pipefail
-export MSYS_NO_PATHCONV=1   # Git Bash on Windows: stop /work being rewritten to C:/Program Files/Git/work
+export MSYS_NO_PATHCONV=1
 
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 CONTAINER="${CONTAINER:-spacewar-build}"
+STRICT_DEPMOD="${STRICT_DEPMOD:-1}"
 
-docker exec -i "$CONTAINER" bash <<'EOF'
+docker exec -i -e STRICT_DEPMOD="$STRICT_DEPMOD" "$CONTAINER" bash -s <<'EOF'
 set -euo pipefail
-export MSYS_NO_PATHCONV=1   # Git Bash on Windows: stop /work being rewritten to C:/Program Files/Git/work
+export MSYS_NO_PATHCONV=1
 
-AK=/work/ak3-spacewar
-KOUT=/work/kernel-los/out
-DTS_DIR="$KOUT/arch/arm64/boot/dts/vendor/qcom"
+AK3="/work/ak3-spacewar"
+KOUT="/work/kernel-los/out"
+MOD_FINAL="/work/modules-FINAL"
+OUT_DIR="/work/output"
+OUT_ZIP="${OUT_DIR}/spacewar-nethunter-FINAL.zip"
 
-# Sanity check
-if [ ! -d "$AK" ] || [ ! -f "$AK/anykernel.sh" ]; then
-  echo "[!] AnyKernel3 missing at $AK — run 02-clone-sources.sh"
-  exit 1
+test -d "$AK3" || { echo "::error::Missing AnyKernel3 dir: $AK3"; exit 1; }
+test -f "${KOUT}/arch/arm64/boot/Image" || { echo "::error::Missing kernel Image"; exit 1; }
+test -f "${KOUT}/include/config/kernel.release" || { echo "::error::Missing kernel.release"; exit 1; }
+
+KREL="$(cat "${KOUT}/include/config/kernel.release")"
+MOD_ROOT="${AK3}/modules/vendor/lib/modules"
+MOD_VER_DIR="${MOD_ROOT}/${KREL}"
+KMOD_OUT_DIR="${KOUT}/lib/modules/${KREL}"
+
+rm -rf "$MOD_ROOT" "$OUT_DIR"
+mkdir -p "$MOD_VER_DIR" "$OUT_DIR"
+
+# Copy kernel & dtb/dtbo payload into AnyKernel3 root
+cp "${KOUT}/arch/arm64/boot/Image" "${AK3}/Image"
+if [ -f "${KOUT}/arch/arm64/boot/dtbo.img" ]; then
+  cp "${KOUT}/arch/arm64/boot/dtbo.img" "${AK3}/dtbo.img"
+fi
+DTB_SRC="$(find "${KOUT}/arch/arm64/boot/dts" -name '*.dtb' | head -n 1 || true)"
+if [ -n "$DTB_SRC" ]; then
+  cp "$DTB_SRC" "${AK3}/dtb"
 fi
 
-# Pull latest in case there were upstream tweaks
-cd "$AK" && git fetch --depth=1 origin spacewar 2>/dev/null && git reset --hard origin/spacewar 2>/dev/null || true
+# Stage in-tree + Realtek out-of-tree .ko files
+if [ -d "$KMOD_OUT_DIR" ]; then
+  find "$KMOD_OUT_DIR" -name '*.ko' -exec cp {} "$MOD_VER_DIR/" \;
+fi
+if [ -d "$MOD_FINAL" ]; then
+  for ko in "$MOD_FINAL"/*.ko; do
+    [ -f "$ko" ] && cp "$ko" "$MOD_VER_DIR/"
+  done
+fi
 
-# Clean old artefacts
-rm -f "$AK/Image" "$AK/dtb" "$AK/dtbo.img"
-rm -rf "$AK/modules/vendor/lib/modules"/*
-
-# Image
-cp "$KOUT/arch/arm64/boot/Image" "$AK/Image"
-
-# Concatenate all DTBs into one + build dtbo from .dtbo overlays
-cat "$DTS_DIR"/*.dtb > "$AK/dtb"
-python3 /work/kernel-los/scripts/mkdtboimg.py create "$AK/dtbo.img" --page_size=4096 "$DTS_DIR"/*.dtbo
-
-# Flat /vendor/lib/modules layout
-KVER="$(cat "$KOUT/include/config/kernel.release")"
-FLAT="$AK/modules/vendor/lib/modules"
-mkdir -p "$FLAT"
-
-# Copy freshly-built in-tree kernel modules (flat)
-find "$KOUT/modules_install/lib/modules" -name '*.ko' -exec cp {} "$FLAT/" \; 2>/dev/null || true
-echo "[+] Copied $(find "$FLAT" -maxdepth 1 -name '*.ko' 2>/dev/null | wc -l) kernel modules into flat /vendor/lib/modules/"
-
-# Copy out-of-tree Realtek drivers if present
-for ko in 8188eu.ko 88x2bu.ko 8821cu.ko; do
-  if [ -f "/work/modules-FINAL/$ko" ]; then
-    cp "/work/modules-FINAL/$ko" "$FLAT/"
-  else
-    echo "[warn] missing /work/modules-FINAL/$ko — skipping"
+# Stage Kbuild manifests before depmod to avoid missing-file warnings
+for m in modules.order modules.builtin modules.builtin.modinfo; do
+  if [ -f "${KMOD_OUT_DIR}/${m}" ]; then
+    cp "${KMOD_OUT_DIR}/${m}" "${MOD_VER_DIR}/${m}"
   fi
 done
 
-# Seed metadata before flat depmod
-cp "$KOUT/modules.builtin" "$FLAT/" 2>/dev/null || true
-cp "$KOUT/modules.builtin.modinfo" "$FLAT/" 2>/dev/null || true
-
-# Re-run depmod against Module.symvers & System.map and fail on unresolved symbols
-mkdir -p "$AK/modules/vendor/lib/modules/$KVER"
-cp "$FLAT"/*.ko "$AK/modules/vendor/lib/modules/$KVER/"
-depmod -b "$AK/modules/vendor" -E "$KOUT/Module.symvers" -F "$KOUT/System.map" -e "$KVER" \
-  2>&1 | tee /tmp/depmod.log || true
-
-if grep -qiE "needs unknown symbol|disagrees about version" /tmp/depmod.log; then
-  echo "[!] depmod symbol mismatch detected:"
-  grep -iE "needs unknown symbol|disagrees about version" /tmp/depmod.log || true
-  exit 1
+depmod -b "${AK3}/modules/vendor" -E "${KOUT}/Module.symvers" "$KREL" 2>&1 | tee /tmp/depmod.log || true
+if grep -qE "needs unknown symbol|disagrees about version" /tmp/depmod.log; then
+  echo "::error::depmod symbol mismatch detected"
+  [ "$STRICT_DEPMOD" = "1" ] && exit 1
 fi
 
-mv "$AK/modules/vendor/lib/modules/$KVER"/modules.* "$FLAT/" 2>/dev/null || true
-rm -rf "$AK/modules/vendor/lib/modules/$KVER"
+# Flatten module tree for AnyKernel3 while keeping generated depmod metadata
+if [ -d "$MOD_VER_DIR" ]; then
+  for f in "${MOD_VER_DIR}"/*; do
+    [ -e "$f" ] || continue
+    base="$(basename "$f")"
+    case "$base" in
+      modules.order|modules.builtin|modules.builtin.modinfo)
+        rm -f "$f"
+        ;;
+      *)
+        mv -f "$f" "${MOD_ROOT}/${base}"
+        ;;
+    esac
+  done
+  rmdir "$MOD_VER_DIR" 2>/dev/null || true
+fi
 
-echo "[+] Modules + metadata in $FLAT:"
-ls "$FLAT" | head -20
-echo "..."
-echo "[+] Total .ko files: $(find "$FLAT" -maxdepth 1 -name '*.ko' 2>/dev/null | wc -l)"
+# Pack AnyKernel3 zip with META-INF and anykernel.sh at archive root
+(
+  cd "$AK3"
+  rm -f "$OUT_ZIP"
+  zip -qr9 "$OUT_ZIP" . -x '*.git*'
+)
 
-# Pack
-cd "$AK"
-ZIP=/work/spacewar-nethunter-FINAL.zip
-rm -f "$ZIP"
-zip -qr9 "$ZIP" . -x "*.git*" "*README.md*" "*placeholder*"
-echo "[+] Built: $(ls -lh "$ZIP")"
-echo "[+] Kernel version inside: $KVER"
+echo "[+] Total .ko files: $(find "$MOD_ROOT" -maxdepth 1 -name '*.ko' | wc -l)"
+ls -lh "$OUT_ZIP"
 EOF
-
-# Pull the zip into repo root output/
-mkdir -p "$REPO_ROOT/output"
-docker cp "$CONTAINER:/work/spacewar-nethunter-FINAL.zip" "$REPO_ROOT/output/"
-ls -lh "$REPO_ROOT/output/"
