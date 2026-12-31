@@ -201,14 +201,36 @@ jobs:
           rm -rf "$GITHUB_WORKSPACE/release-assets"
           mkdir -p "$GITHUB_WORKSPACE/release-assets"
 
-          if [ -f "$GITHUB_WORKSPACE/output/spacewar-nethunter-FINAL.zip" ]; then
-            cp "$GITHUB_WORKSPACE/output/spacewar-nethunter-FINAL.zip" "$GITHUB_WORKSPACE/release-assets/"
-          fi
-          if [ -f /tmp/depmod.log ]; then
-            cp /tmp/depmod.log "$GITHUB_WORKSPACE/release-assets/depmod.log"
-          fi
-          for z in "$GITHUB_WORKSPACE"/magisk-modules/build/*.zip; do
-            [ -f "$z" ] && cp "$z" "$GITHUB_WORKSPACE/release-assets/"
+          AK3_ZIP=""
+          for p in \
+            /work/output/spacewar-nethunter-FINAL.zip \
+            "$GITHUB_WORKSPACE/output/spacewar-nethunter-FINAL.zip"; do
+            if [ -s "$p" ]; then
+              AK3_ZIP="$p"
+              break
+            fi
+          done
+
+          test -n "$AK3_ZIP" || {
+            echo "::error::spacewar-nethunter-FINAL.zip missing or empty in /work/output and $GITHUB_WORKSPACE/output"
+            exit 1
+          }
+          cp "$AK3_ZIP" "$GITHUB_WORKSPACE/release-assets/"
+
+          for d in \
+            /work/magisk-modules/build \
+            "$GITHUB_WORKSPACE/magisk-modules/build"; do
+            [ -d "$d" ] || continue
+            for z in "$d"/*.zip; do
+              [ -s "$z" ] && cp -f "$z" "$GITHUB_WORKSPACE/release-assets/"
+            done
+          done
+
+          for log in /tmp/depmod.log "$GITHUB_WORKSPACE/output/depmod.log"; do
+            if [ -f "$log" ]; then
+              cp -f "$log" "$GITHUB_WORKSPACE/release-assets/depmod.log"
+              break
+            fi
           done
 
           ls -lh "$GITHUB_WORKSPACE/release-assets/"
