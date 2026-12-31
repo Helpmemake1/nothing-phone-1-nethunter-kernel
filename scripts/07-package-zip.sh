@@ -38,20 +38,37 @@ if [ -n "$DTB_SRC" ]; then
   cp "$DTB_SRC" "${AK3}/dtb"
 fi
 
-# Stage in-tree + Realtek out-of-tree .ko files
+# Stage in-tree .ko files (with fallback search if lib/modules/$KREL is empty)
+INTREE_COUNT=0
 if [ -d "$KMOD_OUT_DIR" ]; then
-  find "$KMOD_OUT_DIR" -name '*.ko' -exec cp {} "$MOD_VER_DIR/" \;
+  while IFS= read -r ko; do
+    cp -f "$ko" "$MOD_VER_DIR/"
+    INTREE_COUNT=$((INTREE_COUNT + 1))
+  done < <(find "$KMOD_OUT_DIR" -name '*.ko')
 fi
+if [ "$INTREE_COUNT" -eq 0 ]; then
+  echo "[!] No in-tree .ko in $KMOD_OUT_DIR; falling back to scan under $KOUT"
+  while IFS= read -r ko; do
+    case "$ko" in
+      */scripts/*|*/tools/*|*/Documentation/*) continue ;;
+    esac
+    cp -f "$ko" "$MOD_VER_DIR/"
+  done < <(find "$KOUT" -name '*.ko')
+fi
+
+# Stage Realtek out-of-tree .ko files
 if [ -d "$MOD_FINAL" ]; then
   for ko in "$MOD_FINAL"/*.ko; do
-    [ -f "$ko" ] && cp "$ko" "$MOD_VER_DIR/"
+    [ -f "$ko" ] && cp -f "$ko" "$MOD_VER_DIR/"
   done
 fi
 
 # Stage Kbuild manifests before depmod to avoid missing-file warnings
 for m in modules.order modules.builtin modules.builtin.modinfo; do
   if [ -f "${KMOD_OUT_DIR}/${m}" ]; then
-    cp "${KMOD_OUT_DIR}/${m}" "${MOD_VER_DIR}/${m}"
+    cp -f "${KMOD_OUT_DIR}/${m}" "${MOD_VER_DIR}/${m}"
+  elif [ -f "${KOUT}/${m}" ]; then
+    cp -f "${KOUT}/${m}" "${MOD_VER_DIR}/${m}"
   fi
 done
 
